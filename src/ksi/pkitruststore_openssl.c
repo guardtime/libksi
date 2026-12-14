@@ -1021,11 +1021,11 @@ cleanup:
 
 int KSI_PKITruststore_verifyRawSignature(KSI_CTX *ctx, const unsigned char *data, size_t data_len, const char *algoOid, const unsigned char *signature, size_t signature_len, const KSI_PKICertificate *certificate) {
 	int res;
-	ASN1_OBJECT* algorithm = NULL;
 	EVP_MD_CTX *md_ctx = NULL;
 	X509 *x509 = NULL;
 	const EVP_MD *evp_md;
 	EVP_PKEY *pubKey = NULL;
+	int hash_nid = NID_undef;
 
 	KSI_ERR_clearErrors(ctx);
 
@@ -1052,17 +1052,16 @@ int KSI_PKITruststore_verifyRawSignature(KSI_CTX *ctx, const unsigned char *data
 
 	x509 = certificate->x509;
 
-	algorithm = OBJ_txt2obj(algoOid, 1);
-
-	if (algorithm == NULL) {
-		KSI_LOG_debug(ctx, "Unknown hash algorithm '%s'.", algoOid);
-		KSI_pushError(ctx, res = KSI_INVALID_FORMAT, "Unknown hash algorithm.");
+	/* Extract the hash algorithm from the signature algorithm OID. */
+	if (!OBJ_find_sigid_algs(OBJ_txt2nid(algoOid), &hash_nid, NULL)) {
+		KSI_LOG_debug(ctx, "Unknown signature algorithm '%s'.", algoOid);
+		KSI_pushError(ctx, res = KSI_INVALID_FORMAT, "Unknown signature algorithm.");
 		goto cleanup;
 	}
 
-	evp_md = EVP_get_digestbyobj(algorithm);
+	evp_md = EVP_get_digestbynid(hash_nid);
 	if (evp_md == NULL) {
-		KSI_pushError(ctx, res = KSI_INVALID_FORMAT, "Unsupported algorithm.");
+		KSI_pushError(ctx, res = KSI_INVALID_FORMAT, "Unsupported hash algorithm.");
 		goto cleanup;
 	}
 
@@ -1104,7 +1103,6 @@ int KSI_PKITruststore_verifyRawSignature(KSI_CTX *ctx, const unsigned char *data
 cleanup:
 
 	if (md_ctx != NULL) { KSI_EVP_MD_CTX_cleanup(md_ctx); KSI_EVP_MD_CTX_destroy(md_ctx); }
-	if (algorithm != NULL) ASN1_OBJECT_free(algorithm);
 	if (pubKey != NULL) EVP_PKEY_free(pubKey);
 
 	return res;

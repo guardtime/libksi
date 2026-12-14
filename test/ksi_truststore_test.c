@@ -21,11 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ksi/pkitruststore.h>
+#include <ksi/policy.h>
 #include "ksi/tlv.h"
 #include "ksi/io.h"
 
 #include "cutest/CuTest.h"
 #include "all_tests.h"
+#include "../src/ksi/internal.h"
 
 extern KSI_CTX *ctx;
 char tmp_path[1024];
@@ -244,7 +246,73 @@ static void TestPKICertificateToString(CuTest *tc) {
 	KSI_PKICertificate_free(cert_5);
 }
 
+#if KSI_PKI_TRUSTSTORE_IMPL == KSI_IMPL_OPENSSL
+static void verifyEcdsaSignature(CuTest *tc, const char *sigFile) {
+	int res;
+	KSI_PKICertificate *cert = NULL;
+	KSI_Signature *sig = NULL;
+	KSI_CalendarAuthRec *authRec = NULL;
+	KSI_PublicationData *pubData = NULL;
+	KSI_PKISignedData *signedData = NULL;
+	KSI_OctetString *sigValue = NULL;
+	KSI_Utf8String *sigType = NULL;
+	KSI_TLV *baseTlv = NULL;
+	const unsigned char *rawSig = NULL;
+	size_t rawSig_len = 0;
+	unsigned char *data = NULL;
+	size_t data_len = 0;
 
+	KSI_ERR_clearErrors(ctx);
+
+	res = DER_CertFromFile(ctx, getFullResourcePath("resource/crt/ecdsa/ecdsa_test_cert.der"), &cert);
+	CuAssert(tc, "Unable to load ECDSA certificate.", res == KSI_OK && cert != NULL);
+
+	res = KSI_Signature_fromFileWithPolicy(ctx, getFullResourcePath(sigFile), KSI_VERIFICATION_POLICY_INTERNAL, NULL, &sig);
+	CuAssert(tc, "Unable to load ECDSA signature from file.", res == KSI_OK && sig != NULL);
+
+	res = KSI_Signature_getCalendarAuthRec(sig, &authRec);
+	CuAssert(tc, "Unable to get calendar authentication record.", res == KSI_OK && authRec != NULL);
+
+	res = KSI_CalendarAuthRec_getPublishedData(authRec, &pubData);
+	CuAssert(tc, "Unable to get published data.", res == KSI_OK && pubData != NULL);
+
+	res = KSI_PublicationData_getBaseTlv(pubData, &baseTlv);
+	CuAssert(tc, "Unable to get published data TLV.", res == KSI_OK && baseTlv != NULL);
+
+	res = KSI_TLV_serialize(baseTlv, &data, &data_len);
+	CuAssert(tc, "Unable to serialize published data.", res == KSI_OK && data != NULL && data_len > 0);
+
+	res = KSI_CalendarAuthRec_getSignatureData(authRec, &signedData);
+	CuAssert(tc, "Unable to get signature data.", res == KSI_OK && signedData != NULL);
+
+	res = KSI_PKISignedData_getSigType(signedData, &sigType);
+	CuAssert(tc, "Unexpected signature type.", res == KSI_OK && sigType != NULL &&
+			strcmp(KSI_Utf8String_cstr(sigType), "1.2.840.10045.4.3.2") == 0);
+
+	res = KSI_PKISignedData_getSignatureValue(signedData, &sigValue);
+	CuAssert(tc, "Unable to get signature value.", res == KSI_OK && sigValue != NULL);
+
+	res = KSI_OctetString_extract(sigValue, &rawSig, &rawSig_len);
+	CuAssert(tc, "Unable to extract signature value.", res == KSI_OK && rawSig != NULL);
+
+	res = KSI_PKITruststore_verifyRawSignature(ctx, data, data_len, KSI_Utf8String_cstr(sigType), rawSig, rawSig_len, cert);
+	CuAssert(tc, "ECDSA signature verification failed.", res == KSI_OK);
+
+	/* Verification must fail if the signed data has been changed. */
+	data[data_len - 1] ^= 1;
+	res = KSI_PKITruststore_verifyRawSignature(ctx, data, data_len, KSI_Utf8String_cstr(sigType), rawSig, rawSig_len, cert);
+	CuAssert(tc, "ECDSA signature verification must fail for modified data.", res == KSI_INVALID_PKI_SIGNATURE);
+
+	KSI_free(data);
+	KSI_Signature_free(sig);
+	KSI_PKICertificate_free(cert);
+}
+
+static void TestEcdsaSignatureVerification(CuTest *tc) {
+	verifyEcdsaSignature(tc, "resource/tlv/ecdsa/ecdsa-sig-forward-flag.ksig");
+	verifyEcdsaSignature(tc, "resource/tlv/ecdsa/ecdsa-sig-no-forward-flag.ksig");
+}
+#endif
 
 CuSuite* KSITest_Truststore_getSuite(void)
 {
@@ -255,6 +323,9 @@ CuSuite* KSITest_Truststore_getSuite(void)
 	SUITE_ADD_TEST(suite, TestParseAndSeraializeCert);
 	SUITE_ADD_TEST(suite, TestExtractingOfPKICertificate);
 	SUITE_ADD_TEST(suite, TestPKICertificateToString);
+#if KSI_PKI_TRUSTSTORE_IMPL == KSI_IMPL_OPENSSL
+	SUITE_ADD_TEST(suite, TestEcdsaSignatureVerification);
+#endif
 
 	return suite;
 }
