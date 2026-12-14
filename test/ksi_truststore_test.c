@@ -174,10 +174,10 @@ static void TestPKICertificateToString(CuTest *tc) {
 	char tmp[2048];
 	char *ret;
 
-	const char expectedValue_1[] =	"PKI Certificate (b5:b8:2c:f1):\n"
+	const char expectedValue_1[] =	"PKI Certificate (db:94:b5:7d):\n"
 									"  * Issued to: E=publications@guardtime.com CN=Guardtime AS O=Guardtime AS C=EE\n"
 									"  * Issued by: E=publications@guardtime.com CN=Guardtime AS O=Guardtime AS C=EE\n"
-									"  * Valid from: 2015-10-14 08:11:32 UTC to 2025-10-11 08:11:32 UTC [valid]\n"
+									"  * Valid from: 2015-10-14 08:11:32 UTC to 2037-10-14 08:11:32 UTC [valid]\n"
 									"  * Serial Number: 8b:f2:c0:4e:f9:1c:8d:0f\n";
 
 	const char expectedValue_2[] =	"PKI Certificate (30:46:fe:e4):\n"
@@ -198,10 +198,10 @@ static void TestPKICertificateToString(CuTest *tc) {
 									"  * Valid from: 2014-04-09 13:35:08 UTC to 2015-04-09 13:35:08 UTC [expired]\n"
 									"  * Serial Number: d5:5f:8b:04:a8:98:18:90\n";
 
-	const char expectedValue_5[] =	"PKI Certificate (c2:92:37:91):\n"
+	const char expectedValue_5[] =	"PKI Certificate (74:70:c3:ab):\n"
 									"  * Issued to: E=test@test.com O=Testing As C=EE\n"
 									"  * Issued by: E=test@test.com O=Testing As C=EE\n"
-									"  * Valid from: 2025-10-21 10:47:26 UTC to 2026-10-21 10:47:26 UTC [invalid]\n"
+									"  * Valid from: 2037-01-01 00:00:00 UTC to 2037-12-31 23:59:59 UTC [invalid]\n"
 									"  * Serial Number: 92:85:e4:9d:01:71:a2:d5\n";
 
 	res = DER_CertFromFile(ctx, getFullResourcePath("resource/crt/CA_root.crt.der"), &cert_1);
