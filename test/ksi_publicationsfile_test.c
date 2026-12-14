@@ -28,6 +28,15 @@
 
 #include "../src/ksi/impl/publicationsfile_impl.h"
 
+#if KSI_PKI_TRUSTSTORE_IMPL == KSI_IMPL_OPENSSL
+#  include <openssl/opensslv.h>
+#  include <openssl/opensslconf.h>
+/* SLH-DSA (SPHINCS+) is available since OpenSSL 3.5. */
+#  if OPENSSL_VERSION_NUMBER >= 0x30500000L && !defined(OPENSSL_NO_SLH_DSA)
+#    define TEST_SLH_DSA
+#  endif
+#endif
+
 extern KSI_CTX *ctx;
 
 #define TEST_PUBLICATIONS_FILE "resource/tlv/publications.tlv"
@@ -208,6 +217,133 @@ static void testVerifyPublicationsFileContainsIntermediateCerts(CuTest *tc) {
 	KSI_PublicationsFile_free(pubFile);
 	KSI_CTX_free(ctx);
 }
+
+#if KSI_PKI_TRUSTSTORE_IMPL == KSI_IMPL_OPENSSL
+/**
+ * To generate a self signed certificate (ALG is e.g. rsa:2048 or SLH-DSA-SHA2-128s,
+ * for ECDSA use ec with -pkeyopt ec_paramgen_curve:P-256):
+ *    openssl req -x509 -newkey ALG -nodes -keyout key.pem -out cert.pem -subj "/C=EE/O=Guardtime AS/CN=ALG Test/emailAddress=publications@guardtime.com" -days 36500
+ *
+ * To sign the publications file content preceding the PKI signature element (MD is
+ * shake128 for SLH-DSA-SHAKE-128s, see RFC 9814, and sha256 for the others; for
+ * RSA-PSS add -keyopt rsa_padding_mode:pss):
+ *    openssl cms -sign -binary -nosmimecap -md MD -in content.bin -signer cert.pem -inkey key.pem -outform DER -out signature.der
+ *
+ * To create a container with a certificate, but without any signatures:
+ *    openssl crl2pkcs7 -nocrl -certfile cert.pem -outform DER -out signature.der
+ *
+ * Append signature.der to the content as TLV element 0x0704.
+ */
+static void verifyCmsPublicationsFile(CuTest *tc, const char *pubFileName, const char *certName, const char *otherCertName) {
+	int res;
+	KSI_CTX *ctx = NULL;
+	KSI_PublicationsFile *pubFile = NULL;
+	KSI_PKITruststore *pki = NULL;
+	KSI_CertConstraint cnstr[2];
+
+	cnstr[0].oid = KSI_CERT_EMAIL;
+	cnstr[0].val = "publications@guardtime.com";
+	cnstr[1].oid = NULL;
+	cnstr[1].val = NULL;
+
+	res = KSI_CTX_new(&ctx);
+	CuAssert(tc, "Unable to create KSI ctx.", res == KSI_OK && ctx != NULL);
+
+	res = KSI_CTX_setDefaultPubFileCertConstraints(ctx, cnstr);
+	CuAssert(tc, "Unable to set verification certificate constraints.", res == KSI_OK);
+
+	res = KSI_PKITruststore_new(ctx, 0, &pki);
+	CuAssert(tc, "Unable to create PKI truststore.", res == KSI_OK && pki != NULL);
+
+	res = KSI_CTX_setPKITruststore(ctx, pki);
+	CuAssert(tc, "Unable to set PKI truststore.", res == KSI_OK);
+
+	res = KSI_PublicationsFile_fromFile(ctx, getFullResourcePath(pubFileName), &pubFile);
+	CuAssert(tc, "Unable to read publications file.", res == KSI_OK && pubFile != NULL);
+
+	/* A valid signature is not enough, the signer has to be trusted. */
+	res = KSI_PKITruststore_addLookupFile(pki, getFullResourcePath(otherCertName));
+	CuAssert(tc, "Unable to read unrelated certificate.", res == KSI_OK);
+
+	res = KSI_PublicationsFile_verify(pubFile, ctx);
+	CuAssert(tc, "Publications file signed by untrusted certificate must fail as not trusted.", res == KSI_PKI_CERTIFICATE_NOT_TRUSTED);
+
+	res = KSI_PKITruststore_addLookupFile(pki, getFullResourcePath(certName));
+	CuAssert(tc, "Unable to read signer certificate.", res == KSI_OK);
+
+	res = KSI_PublicationsFile_verify(pubFile, ctx);
+	CuAssert(tc, "Publications file should verify with the signer certificate.", res == KSI_OK);
+
+	/* Change the last byte of the signed content. */
+	pubFile->raw[pubFile->signedDataLength - 1] ^= 1;
+	res = KSI_PublicationsFile_verify(pubFile, ctx);
+	CuAssert(tc, "Modified publications file must not verify.", res == KSI_INVALID_PKI_SIGNATURE);
+
+	KSI_PublicationsFile_free(pubFile);
+	KSI_CTX_free(ctx);
+}
+
+static void testVerifyPublicationsFileEcdsa(CuTest *tc) {
+	verifyCmsPublicationsFile(tc, "resource/tlv/cms/ecdsa-pubfile.bin",
+			"resource/crt/cms/ecdsa-cert.pem", "resource/crt/cms/rsa-pss-cert.pem");
+}
+
+static void testVerifyPublicationsFileRsaPss(CuTest *tc) {
+	verifyCmsPublicationsFile(tc, "resource/tlv/cms/rsa-pss-pubfile.bin",
+			"resource/crt/cms/rsa-pss-cert.pem", "resource/crt/cms/ecdsa-cert.pem");
+}
+
+/* The PKI signature contains a trusted certificate, but no signatures. */
+static void testVerifyPublicationsFileWithoutSigner(CuTest *tc) {
+	int res;
+	KSI_CTX *ctx = NULL;
+	KSI_PublicationsFile *pubFile = NULL;
+	KSI_PKITruststore *pki = NULL;
+	KSI_CertConstraint cnstr[2];
+
+	cnstr[0].oid = KSI_CERT_EMAIL;
+	cnstr[0].val = "publications@guardtime.com";
+	cnstr[1].oid = NULL;
+	cnstr[1].val = NULL;
+
+	res = KSI_CTX_new(&ctx);
+	CuAssert(tc, "Unable to create KSI ctx.", res == KSI_OK && ctx != NULL);
+
+	res = KSI_CTX_setDefaultPubFileCertConstraints(ctx, cnstr);
+	CuAssert(tc, "Unable to set verification certificate constraints.", res == KSI_OK);
+
+	res = KSI_PKITruststore_new(ctx, 0, &pki);
+	CuAssert(tc, "Unable to create PKI truststore.", res == KSI_OK && pki != NULL);
+
+	res = KSI_CTX_setPKITruststore(ctx, pki);
+	CuAssert(tc, "Unable to set PKI truststore.", res == KSI_OK);
+
+	res = KSI_PKITruststore_addLookupFile(pki, getFullResourcePath("resource/crt/cms/ecdsa-cert.pem"));
+	CuAssert(tc, "Unable to read certificate.", res == KSI_OK);
+
+	res = KSI_PublicationsFile_fromFile(ctx, getFullResourcePath("resource/tlv/cms/no-signer-pubfile.bin"), &pubFile);
+	CuAssert(tc, "Unable to read publications file.", res == KSI_OK && pubFile != NULL);
+
+	res = KSI_PublicationsFile_verify(pubFile, ctx);
+	CuAssert(tc, "Publications file without any signatures must not verify.", res == KSI_INVALID_PKI_SIGNATURE);
+
+	KSI_PublicationsFile_free(pubFile);
+	KSI_CTX_free(ctx);
+}
+
+#ifdef TEST_SLH_DSA
+/* SLH-DSA (FIPS 205) was formerly known as SPHINCS+. */
+static void testVerifyPublicationsFileSlhDsaSha2(CuTest *tc) {
+	verifyCmsPublicationsFile(tc, "resource/tlv/slh-dsa/sha2-128s-pubfile.bin",
+			"resource/crt/slh-dsa/sha2-128s-cert.pem", "resource/crt/slh-dsa/shake-128s-cert.pem");
+}
+
+static void testVerifyPublicationsFileSlhDsaShake(CuTest *tc) {
+	verifyCmsPublicationsFile(tc, "resource/tlv/slh-dsa/shake-128s-pubfile.bin",
+			"resource/crt/slh-dsa/shake-128s-cert.pem", "resource/crt/slh-dsa/sha2-128s-cert.pem");
+}
+#endif
+#endif
 
 static void testReceivePublicationsFileInvalidConstraints(CuTest *tc) {
 	int res;
@@ -1018,6 +1154,15 @@ CuSuite* KSITest_Publicationsfile_getSuite(void) {
 	SUITE_ADD_TEST(suite, testLoadPublicationsFileContainsInvalidSignatureAndUnknownElement);
 	SUITE_ADD_TEST(suite, testVerifyPublicationsFile);
 	SUITE_ADD_TEST(suite, testVerifyPublicationsFileContainsIntermediateCerts);
+#if KSI_PKI_TRUSTSTORE_IMPL == KSI_IMPL_OPENSSL
+	SUITE_ADD_TEST(suite, testVerifyPublicationsFileEcdsa);
+	SUITE_ADD_TEST(suite, testVerifyPublicationsFileRsaPss);
+	SUITE_ADD_TEST(suite, testVerifyPublicationsFileWithoutSigner);
+#endif
+#ifdef TEST_SLH_DSA
+	SUITE_ADD_TEST(suite, testVerifyPublicationsFileSlhDsaSha2);
+	SUITE_ADD_TEST(suite, testVerifyPublicationsFileSlhDsaShake);
+#endif
 	SUITE_ADD_TEST(suite, testPublicationStringEncodingAndDecoding);
 	SUITE_ADD_TEST(suite, testFindPublicationByPubStr);
 	SUITE_ADD_TEST(suite, testFindPublicationByTime);

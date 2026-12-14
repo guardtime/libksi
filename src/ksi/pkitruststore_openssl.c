@@ -23,6 +23,7 @@
 
 #include <string.h>
 #include <limits.h>
+#include <openssl/cms.h>
 #include <openssl/err.h>
 #include <openssl/asn1.h>
 #include <openssl/pkcs7.h>
@@ -870,6 +871,36 @@ cleanup:
 	return res;
 }
 
+/* PKCS7_verify does not support signature algorithms without a separate digest
+ * (e.g. SLH-DSA), thus the signature is verified as CMS. The signer certificate is
+ * verified separately. Returns 1 on success. */
+static int pki_signature_verifyContent(const KSI_PKISignature *signature, BIO *content) {
+	int ret = 0;
+	int len;
+	unsigned char *der = NULL;
+	const unsigned char *ptr = NULL;
+	CMS_ContentInfo *cms = NULL;
+
+	len = i2d_PKCS7(signature->pkcs7, &der);
+	if (len <= 0) goto cleanup;
+
+	ptr = der;
+	cms = d2i_CMS_ContentInfo(NULL, &ptr, len);
+	if (cms == NULL) goto cleanup;
+
+	/* Never accept a container without any signatures. */
+	if (sk_CMS_SignerInfo_num(CMS_get0_SignerInfos(cms)) <= 0) goto cleanup;
+
+	ret = CMS_verify(cms, NULL, NULL, content, NULL, CMS_NO_SIGNER_CERT_VERIFY | CMS_BINARY);
+
+cleanup:
+
+	CMS_ContentInfo_free(cms);
+	OPENSSL_free(der);
+
+	return ret;
+}
+
 static int pki_truststore_verifySignature(const KSI_PKITruststore *pki, const unsigned char *data, size_t data_len, const KSI_PKISignature *signature) {
 	int res;
 	BIO *bio = NULL;
@@ -900,7 +931,7 @@ static int pki_truststore_verifySignature(const KSI_PKITruststore *pki, const un
 		goto cleanup;
 	}
 
-	res = PKCS7_verify(signature->pkcs7, NULL, NULL, bio, NULL, PKCS7_NOVERIFY);
+	res = pki_signature_verifyContent(signature, bio);
 	if (res < 0) {
 		KSI_pushError(pki->ctx, res = KSI_CRYPTO_FAILURE, "Unable to verify signature.");
 		goto cleanup;
@@ -988,7 +1019,7 @@ int KSI_PKITruststore_verifySignature(KSI_PKITruststore *pki, const unsigned cha
 		goto cleanup;
 	}
 
-	res = PKCS7_verify(signature->pkcs7, NULL, NULL, bio, NULL, PKCS7_NOVERIFY);
+	res = pki_signature_verifyContent(signature, bio);
 	if (res < 0) {
 		KSI_pushError(pki->ctx, res = KSI_CRYPTO_FAILURE, "Unable to verify signature.");
 		goto cleanup;
